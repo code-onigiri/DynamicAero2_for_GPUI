@@ -1,0 +1,41 @@
+[package]
+name = "dynamic-aero2-for-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "DynamicAero2 themes and reusable controls for GPUI"
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+gpui = "=0.2.2"
+serde_json = "=1.0.157"
+unicode-segmentation = "=1.13.3"
+
+[workspace]
+resolver = "3"
+
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
+
+# Keep interactive layout and painting responsive in the development build.
+[profile.dev.package.gpui]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.dynamic-aero2-for-gpui]
+opt-level = 1
+
+# GPUI's Linux text shaping and glyph rasterization also run in the frame.
+[profile.dev.package.cosmic-text]
+opt-level = 2
+
+[profile.dev.package."rustybuzz:0.14.1"]
+opt-level = 2
+
+[profile.dev.package.swash]
+opt-level = 2
