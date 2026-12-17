@@ -2,7 +2,7 @@
 //! Original work by Zed Industries, licensed under Apache-2.0 (see upstream/LICENSE.GPUI).
 //! This version adds Aero2 styling, horizontal scrolling, and scoped edit actions.
 
-use crate::ThemeKind;
+use crate::{ThemeKind, controls::{menu_command, menu_popup}};
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
@@ -65,6 +65,8 @@ pub struct TextInput {
     theme: ThemeKind,
     focus_handle: FocusHandle,
     content: SharedString,
+    placeholder: Option<SharedString>,
+    height: f32,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -73,6 +75,8 @@ pub struct TextInput {
     is_selecting: bool,
     scroll_x: Pixels,
     align_right: bool,
+    context_menu: Option<Point<Pixels>>,
+    context_menu_selected: usize,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -83,8 +87,10 @@ impl TextInput {
         let end = content.len();
         Self {
             theme,
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             content,
+            placeholder: None,
+            height: 26.,
             selected_range: end..end,
             selection_reversed: false,
             marked_range: None,
@@ -93,7 +99,36 @@ impl TextInput {
             is_selecting: false,
             scroll_x: px(0.),
             align_right: false,
+            context_menu: None,
+            context_menu_selected: 0,
         }
+    }
+
+    /// Set the field height; text sizing scales from the 26px default.
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// Show placeholder text while the field is empty.
+    pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
+    /// An enclosing inline editor must not commit on clicks in the deferred menu.
+    pub fn context_menu_open(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    /// Start with the current value selected, ready to replace.
+    pub fn selected(mut self) -> Self {
+        self.selected_range = 0..self.content.len();
+        self
     }
 
     /// Align values against the right edge when they fit inside the field.
@@ -104,6 +139,17 @@ impl TextInput {
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    /// Current selection in UTF-8 bytes.
+    pub fn selection(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// Position the caret at a UTF-8 boundary after splitting or joining lines.
+    pub fn set_caret(&mut self, byte: usize, cx: &mut Context<Self>) {
+        assert!(self.content.is_char_boundary(byte));
+        self.move_to(byte, cx);
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -126,9 +172,94 @@ impl TextInput {
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.is_none() {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        } else if self.marked_range.is_none() {
             cx.emit(TextInputEvent::Cancel);
         }
+    }
+
+    fn open_context_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.marked_range.is_none() {
+            self.context_menu = Some(event.position);
+            self.context_menu_selected = self
+                .context_menu_enabled()
+                .iter()
+                .position(|enabled| *enabled)
+                .unwrap_or(0);
+            window.focus(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn context_menu_enabled(&self) -> [bool; 5] {
+        let composing = self.marked_range.is_some();
+        let has_selection = !self.selected_range.is_empty();
+        [
+            has_selection && !composing,
+            has_selection && !composing,
+            !composing,
+            !composing
+                && (has_selection || self.selected_range.end < self.content.len()),
+            !composing && self.selected_range != (0..self.content.len()),
+        ]
+    }
+
+    fn on_context_menu_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.context_menu.is_none() {
+            return;
+        }
+        let enabled = self.context_menu_enabled();
+        match event.keystroke.key.as_str() {
+            "escape" => self.context_menu = None,
+            "up" | "down" => {
+                let step = if event.keystroke.key == "up" { 4 } else { 1 };
+                for _ in 0..enabled.len() {
+                    self.context_menu_selected =
+                        (self.context_menu_selected + step) % enabled.len();
+                    if enabled[self.context_menu_selected] {
+                        break;
+                    }
+                }
+            }
+            "enter" if enabled[self.context_menu_selected] => {
+                self.run_menu_action(TEXT_MENU[self.context_menu_selected].0, window, cx);
+            }
+            _ => {}
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn run_menu_action(
+        &mut self,
+        action: TextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        match action {
+            TextMenuAction::Cut => self.cut(&Cut, window, cx),
+            TextMenuAction::Copy => self.copy(&Copy, window, cx),
+            TextMenuAction::Paste => self.paste(&Paste, window, cx),
+            TextMenuAction::Delete => self.delete(&Delete, window, cx),
+            TextMenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
+        }
+        window.focus(&self.focus_handle);
+        cx.notify();
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -467,12 +598,31 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TextMenuAction {
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+}
+
+const TEXT_MENU: [(TextMenuAction, &str, Option<&str>); 5] = [
+    (TextMenuAction::Cut, "切り取り", Some("Ctrl+X")),
+    (TextMenuAction::Copy, "コピー", Some("Ctrl+C")),
+    (TextMenuAction::Paste, "貼り付け", Some("Ctrl+V")),
+    (TextMenuAction::Delete, "削除", Some("Delete")),
+    (TextMenuAction::SelectAll, "すべて選択", Some("Ctrl+A")),
+];
+
 struct TextLayout {
     line: ShapedLine,
     font: Font,
     font_size: Pixels,
     color: Hsla,
     marked: Option<Range<usize>>,
+    placeholder: Option<ShapedLine>,
+    placeholder_text: Option<SharedString>,
 }
 
 impl TextInput {
@@ -487,6 +637,7 @@ impl TextInput {
             && layout.font_size == font_size
             && layout.color == color
             && layout.marked == self.marked_range
+            && layout.placeholder_text == self.placeholder
         {
             return layout.clone();
         }
@@ -530,8 +681,29 @@ impl TextInput {
         let line = window
             .text_system()
             .shape_line(self.content.clone(), font_size, &runs, None);
+        let placeholder = if self.content.is_empty() {
+            self.placeholder.as_ref().map(|text| {
+                let mut placeholder_color = color;
+                placeholder_color.a *= 0.5;
+                let placeholder_run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color: placeholder_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(text.clone(), font_size, &[placeholder_run], None)
+            })
+        } else {
+            None
+        };
         Rc::new(TextLayout {
             line,
+            placeholder,
+            placeholder_text: self.placeholder.clone(),
             font,
             font_size,
             color,
@@ -681,10 +853,14 @@ impl Element for TextElement {
             }
         }
         let origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
-        let _ = prepaint
-            .layout
-            .line
-            .paint(origin, window.line_height(), window, cx);
+        if let Some(placeholder) = &prepaint.layout.placeholder {
+            let _ = placeholder.paint(origin, window.line_height(), window, cx);
+        } else {
+            let _ = prepaint
+                .layout
+                .line
+                .paint(origin, window.line_height(), window, cx);
+        }
 
         if focused && let Some(cursor) = prepaint.cursor.take() {
             window.paint_quad(cursor);
@@ -720,12 +896,12 @@ impl Render for TextInput {
             .flex()
             .flex_1()
             .min_w(px(0.))
-            .h(px(26.))
+            .h(px(self.height))
             .items_center()
             .px(px(6.))
-            .key_context("AeroTextInput")
+            .key_context(if self.context_menu.is_some() { "AeroTextMenu" } else { "AeroTextInput" })
             .track_focus(&self.focus_handle)
-            .tab_stop(true)
+            .relative()
             .cursor(CursorStyle::IBeam)
             .bg(palette.input)
             .text_color(palette.foreground)
@@ -752,9 +928,57 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .line_height(px(18.))
-            .text_size(px(13.))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_context_menu))
+            .on_key_down(cx.listener(Self::on_context_menu_key))
+            .line_height(px(18. * self.height / 26.))
+            .text_size(px(13. * self.height / 26.))
             .child(TextElement { input: cx.entity() })
+            .when_some(self.context_menu, |this, position| {
+                let enabled = self.context_menu_enabled();
+                let theme = self.theme;
+                let selected = self.context_menu_selected;
+                let menu = menu_popup(theme).w(px(196.))
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.context_menu = None;
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .children(TEXT_MENU.into_iter().enumerate().map(
+                    |(index, (action, label, shortcut))| {
+                        let is_enabled = enabled[index];
+                        menu_command(
+                            ("text-menu", index),
+                            label,
+                            false,
+                            shortcut,
+                            is_enabled,
+                            theme,
+                        )
+                        .when(index == selected, |item| {
+                            item.bg(theme.palette().hover)
+                        })
+                        .when(is_enabled, |item| {
+                            item.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                    this.run_menu_action(action, window, cx);
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                }),
+                            )
+                        })
+                    },
+                ));
+                this.child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position(position)
+                            .snap_to_window()
+                            .child(menu),
+                    ),
+                )
+            })
     }
 }
 

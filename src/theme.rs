@@ -47,6 +47,7 @@ impl ThemeKind {
             0x202020
         }));
         Palette {
+            theme: self,
             window: resource(theme, "Color900").unwrap_or(rgb(if dark {
                 0x212121
             } else {
@@ -99,6 +100,7 @@ impl ThemeKind {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    theme: ThemeKind,
     pub window: Rgba,
     pub surface: Rgba,
     pub raised: Rgba,
@@ -113,6 +115,13 @@ pub struct Palette {
     pub track: Rgba,
     pub preview: Rgba,
     pub is_dark: bool,
+}
+
+impl Palette {
+    /// The Aero2 theme from which these layout colors were resolved.
+    pub fn theme(self) -> ThemeKind {
+        self.theme
+    }
 }
 
 const fn rgb(value: u32) -> Rgba {

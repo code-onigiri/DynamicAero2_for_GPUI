@@ -1,6 +1,8 @@
 //! Small Aero2-styled GPUI controls shared by applications and the gallery example.
 
 use crate::ThemeKind;
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     Background, Div, ElementId, PathBuilder, Rgba, SharedString, Stateful, canvas, div,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
@@ -369,6 +371,7 @@ pub fn list_box_item(
         .border_color(rgba(0))
         .when(!selected, |row| {
             row.hover(move |style| style.bg(hover).border_color(hover_border))
+                .active(move |style| style.bg(palette.pressed).border_color(hover_border))
         })
         .when(selected, |row| {
             row.bg(selected_background).border_color(selected_border)
@@ -379,6 +382,117 @@ pub fn list_box_item(
         .cursor_pointer()
         .text_size(px(12.))
         .child(label.into())
+}
+
+/// Top-level menu strip, following the Aero2 Menu template.
+pub fn menu_bar(theme: ThemeKind) -> Div {
+    let palette = theme.palette();
+    div().flex().items_center().flex_shrink_0().h(px(24.))
+        .bg(resource_background(theme, "Menu.Static.Background", palette.window))
+        .text_color(theme.color_resource("Menu.Static.Foreground").unwrap_or(palette.foreground))
+}
+
+/// Top-level menu label; only available entries participate in keyboard focus.
+pub fn menu_header(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    theme: ThemeKind,
+    enabled: bool,
+    open: bool,
+) -> Stateful<Div> {
+    menu_cell(id, theme, enabled, open)
+        .h_full().px(px(7.)).child(label.into())
+}
+
+/// Scrollable menu surface with the Aero2 icon/check gutter.
+pub fn menu_popup(theme: ThemeKind) -> Div {
+    let palette = theme.palette();
+    div().occlude().relative().flex().flex_col().p(px(2.))
+        .border_1().border_color(theme.color_resource("Menu.Static.Border").unwrap_or(palette.border))
+        .bg(resource_background(theme, "Menu.Static.Background", palette.surface))
+        .shadow_sm()
+}
+
+pub fn menu_separator(theme: ThemeKind) -> Div {
+    div().h(px(1.)).my(px(2.)).ml(px(29.)).flex_shrink_0()
+        .bg(theme.color_resource("Menu.Static.Separator").unwrap_or(theme.palette().border))
+}
+
+pub fn menu_group_label(label: impl Into<SharedString>, theme: ThemeKind) -> Div {
+    div().pl(px(31.)).pr(px(8.)).py(px(3.)).flex_shrink_0()
+        .text_size(px(10.)).text_color(theme.palette().muted).child(label.into())
+}
+
+/// Left-aligned menu row with an optional check mark in the shared gutter.
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    theme: ThemeKind,
+) -> Stateful<Div> {
+    menu_command(id, label, checked, None, true, theme)
+}
+
+/// Menu row with an optional trailing accelerator label and explicit enabled state.
+pub fn menu_command(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    shortcut: Option<&'static str>,
+    enabled: bool,
+    theme: ThemeKind,
+) -> Stateful<Div> {
+    menu_cell(id, theme, enabled, false)
+        .h(px(23.)).pr(px(9.)).flex_shrink_0()
+        .child(div().flex_shrink_0().w(px(29.)).text_center().child(if checked { "✓" } else { "" }))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label.into()))
+        .children(shortcut.map(|key| div().pl(px(12.)).flex_shrink_0().child(key)))
+}
+
+fn menu_cell(id: impl Into<ElementId>, theme: ThemeKind, enabled: bool, open: bool) -> Stateful<Div> {
+    let palette = theme.palette();
+    let background = resource_background(theme, "MenuItem.Highlight.Background", palette.hover);
+    let border = theme.color_resource("MenuItem.Highlight.Border").unwrap_or(palette.border);
+    let foreground = theme.color_resource(if enabled { "Menu.Static.Foreground" } else { "Menu.Disabled.Foreground" })
+        .unwrap_or(if enabled { palette.foreground } else { palette.muted });
+    div().id(id).flex().items_center().border_1().border_color(rgba(0))
+        .text_color(foreground).text_size(px(11.))
+        .when(enabled, |cell| {
+            cell.focusable().tab_stop(true).cursor_pointer()
+                .focus(move |style| style.bg(background).border_color(border))
+                .hover(move |style| style.bg(background).border_color(border))
+                .active(move |style| style.bg(background).border_color(border))
+        })
+        .when(open, |cell| cell.bg(background).border_color(border))
+}
+
+/// A grouped docking-title strip. The host may append a spacer and actions.
+pub fn pane_header(label: impl Into<SharedString>, theme: ThemeKind) -> Div {
+    let palette = theme.palette();
+    div()
+        .h(px(24.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .bg(resource_background(
+            theme,
+            "ContextMenu.Header.Background",
+            palette.surface,
+        ))
+        .text_color(palette.foreground)
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label.into())
+}
+
+/// A read-only color preview.
+pub fn color_swatch(color: Rgba, theme: ThemeKind) -> Div {
+    let palette = theme.palette();
+    div()
+        .size(px(16.))
+        .border_1()
+        .border_color(palette.border)
+        .bg(color)
 }
 
 /// The themed body of a GPUI tooltip.
@@ -420,7 +534,7 @@ fn resource_background(theme: ThemeKind, key: &str, fallback: Rgba) -> Backgroun
     }
 }
 
-pub fn text_box(value: impl Into<SharedString>, theme: ThemeKind) -> impl IntoElement {
+pub fn text_box(value: impl Into<SharedString>, theme: ThemeKind) -> Div {
     let palette = theme.palette();
     let border = theme
         .color_resource("TextBox.Static.Border")
@@ -676,6 +790,30 @@ fn combo_box_impl(
 /// Distance from each end of the slider to the center of the thumb at its limit.
 pub const SLIDER_THUMB_INSET: f32 = 5.5;
 
+/// Maps a pointer offset to the slider's thumb-center fraction.
+pub fn slider_fraction(offset: f32, width: f32) -> f32 {
+    let travel = width - 2. * SLIDER_THUMB_INSET;
+    if travel <= 0. {
+        0.
+    } else {
+        ((offset - SLIDER_THUMB_INSET) / travel).clamp(0., 1.)
+    }
+}
+
+#[cfg(test)]
+mod slider_fraction_tests {
+    use super::{SLIDER_THUMB_INSET, slider_fraction};
+
+    #[test]
+    fn maps_thumb_travel_to_fraction() {
+        let width = 100.;
+        assert_eq!(slider_fraction(SLIDER_THUMB_INSET, width), 0.);
+        assert_eq!(slider_fraction(width / 2., width), 0.5);
+        assert_eq!(slider_fraction(width - SLIDER_THUMB_INSET, width), 1.);
+        assert_eq!(slider_fraction(20., 2. * SLIDER_THUMB_INSET), 0.);
+    }
+}
+
 pub fn slider(id: impl Into<ElementId>, position: f32, theme: ThemeKind) -> Stateful<Div> {
     let id = id.into();
     let palette = theme.palette();
@@ -752,6 +890,113 @@ pub fn slider(id: impl Into<ElementId>, position: f32, theme: ThemeKind) -> Stat
                         }),
                 ),
         )
+}
+
+/// A focusable slider that reports seek updates from the pointer or keyboard.
+pub fn seek_slider(
+    id: impl Into<ElementId>,
+    position: f32,
+    step: f32,
+    theme: ThemeKind,
+    on_seek: impl Fn(&f32, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    interactive_slider(id, position, step, theme, false, move |(fraction, _), window, cx| {
+        on_seek(fraction, window, cx);
+    })
+}
+
+/// Reports draft pointer values and then one commit on release; keyboard changes commit immediately.
+pub fn edit_slider(
+    id: impl Into<ElementId>,
+    position: f32,
+    step: f32,
+    theme: ThemeKind,
+    on_edit: impl Fn(&(f32, bool), &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    interactive_slider(id, position, step, theme, true, on_edit)
+}
+
+fn interactive_slider(
+    id: impl Into<ElementId>,
+    position: f32,
+    step: f32,
+    theme: ThemeKind,
+    commit_on_release: bool,
+    on_slide: impl Fn(&(f32, bool), &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    let on_slide = Rc::new(on_slide);
+
+    slider(id.clone(), position, theme)
+        .on_key_down({
+            let on_slide = on_slide.clone();
+            move |event: &gpui::KeyDownEvent, window, cx| {
+                let fraction = match event.keystroke.key.as_str() {
+                    "left" | "down" => position - step,
+                    "right" | "up" => position + step,
+                    "home" => 0.0,
+                    "end" => 1.0,
+                    _ => return,
+                }.clamp(0.0, 1.0);
+                on_slide(&(fraction, true), window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        })
+        .child(canvas(
+            move |bounds, window, cx| {
+                let dragging = window.use_keyed_state(id, cx, |_, _| Cell::new(None::<f32>));
+                (dragging, window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
+            },
+            move |bounds, (dragging, hitbox), window, _| {
+                let dragging_on_down = dragging.clone();
+                let seek_on_down = on_slide.clone();
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || event.button != gpui::MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    let fraction = slider_fraction(
+                        (event.position.x - bounds.origin.x).into(),
+                        bounds.size.width.into(),
+                    );
+                    dragging_on_down.read(cx).set(Some(fraction));
+                    seek_on_down(&(fraction, false), window, cx);
+                });
+
+                let dragging_on_move = dragging.clone();
+                let seek_on_move = on_slide.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble { return; }
+                    let state = dragging_on_move.read(cx);
+                    let Some(last) = state.get() else { return };
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        let fraction = slider_fraction(
+                            (event.position.x - bounds.origin.x).into(),
+                            bounds.size.width.into(),
+                        );
+                        state.set(Some(fraction));
+                        seek_on_move(&(fraction, false), window, cx);
+                    } else {
+                        state.set(None);
+                        if commit_on_release { seek_on_move(&(last, true), window, cx); }
+                    }
+                });
+
+                let seek_on_up = on_slide.clone();
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Bubble && event.button == gpui::MouseButton::Left
+                        && dragging.read(cx).take().is_some() && commit_on_release
+                    {
+                        let fraction = slider_fraction(
+                            (event.position.x - bounds.origin.x).into(), bounds.size.width.into());
+                        seek_on_up(&(fraction, true), window, cx);
+                    }
+                });
+            },
+        ).absolute().size_full())
 }
 
 pub fn toggle(label: impl Into<SharedString>, enabled: bool, theme: ThemeKind) -> impl IntoElement {
