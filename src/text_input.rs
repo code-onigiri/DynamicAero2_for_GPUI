@@ -26,6 +26,10 @@ actions!(
         SelectAll,
         Home,
         End,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
         Paste,
         Cut,
         Copy,
@@ -42,8 +46,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", Delete, scope),
         KeyBinding::new("left", Left, scope),
         KeyBinding::new("right", Right, scope),
+        KeyBinding::new("ctrl-left", WordLeft, scope),
+        KeyBinding::new("ctrl-right", WordRight, scope),
         KeyBinding::new("shift-left", SelectLeft, scope),
         KeyBinding::new("shift-right", SelectRight, scope),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, scope),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, scope),
         KeyBinding::new("home", Home, scope),
         KeyBinding::new("end", End, scope),
         KeyBinding::new("ctrl-a", SelectAll, scope),
@@ -73,6 +81,7 @@ pub struct TextInput {
     last_layout: Option<Rc<TextLayout>>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    fill_height: bool,
     scroll_x: Pixels,
     align_right: bool,
     context_menu: Option<Point<Pixels>>,
@@ -97,6 +106,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            fill_height: false,
             scroll_x: px(0.),
             align_right: false,
             context_menu: None,
@@ -107,6 +117,12 @@ impl TextInput {
     /// Set the field height; text sizing scales from the 26px default.
     pub fn with_height(mut self, height: f32) -> Self {
         self.height = height;
+        self
+    }
+
+    /// Fill the available height without scaling the text.
+    pub fn fill_height(mut self) -> Self {
+        self.fill_height = true;
         self
     }
 
@@ -281,6 +297,32 @@ impl TextInput {
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.previous_boundary(self.cursor_offset()), cx);
     }
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let offset = if self.selected_range.is_empty() {
+            self.cursor_offset()
+        } else {
+            self.selected_range.start
+        };
+        self.move_to(previous_word_boundary(&self.content, offset), cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        let offset = if self.selected_range.is_empty() {
+            self.cursor_offset()
+        } else {
+            self.selected_range.end
+        };
+        self.move_to(next_word_boundary(&self.content, offset), cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(previous_word_boundary(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(next_word_boundary(&self.content, self.cursor_offset()), cx);
+    }
+
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.next_boundary(self.cursor_offset()), cx);
@@ -319,12 +361,14 @@ impl TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_selecting = true;
+        self.is_selecting = event.click_count == 1;
 
-        if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
-        } else {
-            self.move_to(self.index_for_mouse_position(event.position), cx)
+        let offset = self.index_for_mouse_position(event.position);
+        match event.click_count {
+            2 => self.select_range(word_range(&self.content, offset), cx),
+            3.. => self.select_range(0..self.content.len(), cx),
+            _ if event.modifiers.shift => self.select_to(offset, cx),
+            _ => self.move_to(offset, cx),
         }
     }
 
@@ -397,6 +441,12 @@ impl TextInput {
         line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
     }
 
+    fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.selected_range = range;
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         if self.selection_reversed {
             self.selected_range.start = offset
@@ -450,6 +500,37 @@ impl TextInput {
         )
         .into();
     }
+}
+
+fn is_word(grapheme: &str) -> bool {
+    grapheme.chars().any(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
+fn word_range(text: &str, offset: usize) -> Range<usize> {
+    let Some((start, g)) = text.grapheme_indices(true)
+        .find(|(i, g)| offset.min(text.len().saturating_sub(1)) < i + g.len())
+    else { return 0..0 };
+    if is_word(g) {
+        previous_word_boundary(text, start + g.len())..next_word_boundary(text, start)
+    } else {
+        start..start + g.len()
+    }
+}
+
+fn previous_word_boundary(text: &str, offset: usize) -> usize {
+    let mut chars = text[..offset].grapheme_indices(true).rev()
+        .skip_while(|(_, g)| g.trim().is_empty());
+    let Some((start, g)) = chars.next() else { return 0 };
+    if !is_word(g) { return start; }
+    chars.take_while(|(_, g)| is_word(g)).last().map_or(start, |(i, _)| i)
+}
+
+fn next_word_boundary(text: &str, offset: usize) -> usize {
+    let mut chars = text[offset..].grapheme_indices(true)
+        .skip_while(|(_, g)| g.trim().is_empty());
+    let Some((start, g)) = chars.next() else { return text.len() };
+    if !is_word(g) { return offset + start + g.len(); }
+    chars.find(|(_, g)| !is_word(g)).map_or(text.len(), |(i, _)| offset + i)
 }
 
 fn single_line(text: &str) -> SharedString {
@@ -781,6 +862,8 @@ impl Element for TextElement {
                 .clamp(px(0.), right_edge.max(px(0.)))
         };
         let origin_x = bounds.left() - scroll_x;
+        let text_top = bounds.top() + (bounds.size.height - window.line_height()) / 2.;
+        let text_bottom = text_top + window.line_height();
         let (selection, cursor) = if !input.focus_handle.is_focused(window) {
             (None, None)
         } else if input.selected_range.is_empty() {
@@ -792,8 +875,8 @@ impl Element for TextElement {
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(origin_x + cursor_pos, bounds.top()),
-                        size(px(1.), bounds.bottom() - bounds.top()),
+                        point(origin_x + cursor_pos, text_top),
+                        size(px(1.), text_bottom - text_top),
                     ),
                     caret_color,
                 )),
@@ -804,11 +887,11 @@ impl Element for TextElement {
                     Bounds::from_corners(
                         point(
                             origin_x + line.x_for_index(input.selected_range.start),
-                            bounds.top(),
+                            text_top,
                         ),
                         point(
                             origin_x + line.x_for_index(input.selected_range.end),
-                            bounds.bottom(),
+                            text_bottom,
                         ),
                     ),
                     input.theme.palette().selected,
@@ -896,7 +979,8 @@ impl Render for TextInput {
             .flex()
             .flex_1()
             .min_w(px(0.))
-            .h(px(self.height))
+            .when(self.fill_height, |this| this.h_full())
+            .when(!self.fill_height, |this| this.h(px(self.height)))
             .items_center()
             .px(px(6.))
             .key_context(if self.context_menu.is_some() { "AeroTextMenu" } else { "AeroTextInput" })
@@ -916,6 +1000,10 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
@@ -1007,5 +1095,20 @@ mod tests {
     fn pasted_multiline_text_remains_a_single_line() {
         let text = single_line("名前\r\n次の行\n最後\u{2028}終");
         assert_eq!(text.as_ref(), "名前 次の行 最後 終");
+    }
+    #[test]
+    fn double_click_word_selection_groups_japanese_and_latin_text() {
+        let text = "hello日本語 world";
+        assert_eq!(word_range(text, 7), 0.."hello日本語".len());
+        assert_eq!(word_range(text, text.find("world").unwrap()), 15..20);
+        assert_eq!(word_range(text, text.find(' ').unwrap()), 14..15);
+    }
+
+    #[test]
+    fn word_navigation_skips_whitespace_and_keeps_utf8_boundaries() {
+        let text = "名前 file";
+        assert_eq!(previous_word_boundary(text, text.len()), "名前 ".len());
+        assert_eq!(next_word_boundary(text, 0), "名前".len());
+        assert_eq!(next_word_boundary(text, "名前 ".len()), text.len());
     }
 }
