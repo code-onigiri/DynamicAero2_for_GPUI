@@ -144,7 +144,9 @@ impl TextInput {
     /// unfocused field, so the composition would otherwise never end.
     pub fn commit_composition(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
-        if self.marked_range.take().is_some() {
+        if let Some(marked) = self.marked_range.take() {
+            let end = marked.end.min(self.content.len());
+            self.selected_range = end..end;
             if let Some(main_thread) = MainThreadMarker::new()
                 && let Some(context) = NSTextInputContext::currentInputContext(main_thread)
             {
