@@ -12,6 +12,10 @@ use gpui::{
     Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
     Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
+#[cfg(target_os = "macos")]
+use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
+use objc2_app_kit::NSTextInputContext;
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -134,6 +138,22 @@ impl TextInput {
 
     pub fn is_composing(&self) -> bool {
         self.marked_range.is_some()
+    }
+
+    /// Keep the marked text when a click leaves the field: the IME cannot reach an
+    /// unfocused field, so the composition would otherwise never end.
+    pub fn commit_composition(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.marked_range.take().is_some() {
+            if let Some(main_thread) = MainThreadMarker::new()
+                && let Some(context) = NSTextInputContext::currentInputContext(main_thread)
+            {
+                context.discardMarkedText();
+            }
+            cx.notify();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
     }
 
     /// An enclosing inline editor must not commit on clicks in the deferred menu.
@@ -1012,6 +1032,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_composition(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
